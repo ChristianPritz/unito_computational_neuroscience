@@ -1,435 +1,398 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Tue Nov 24 16:58:46 2026
+Semi-manual balloon measurement from video.
 
-@author: wormulon
+At regular time intervals, the user clicks four points on the balloon:
+  1-2: endpoints of the longitudinal (major) diameter
+  3-4: endpoints of the shorter (minor) diameter
+
+Diameters, projected ellipse area and prolate-ellipsoid volume are
+interpolated/calculated for every video frame. Ellipse outlines are used
+only for the optional visual summary and are not returned.
 """
+
 import cv2
 import numpy as np
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 
-def select_reference_regions(frame):
-    """
-    Interactive selection:
-      1. Draw an ellipse around a representative balloon-colour region.
-      2. Draw a line over an object of known length.
+def select_calibration_line(frame):
+    """Ask the user to click the two ends of a known-length calibration line."""
+    points = []
+    window = "Calibration: click two endpoints"
 
-    Press ENTER to confirm each selection.
-    Press R to reset the current selection.
-    Press ESC to cancel.
-    """
+    def mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN and len(points) < 2:
+            points.append((x, y))
 
-    window = "Reference frame selection"
-    state = {
-        "stage": "ellipse",
-        "drawing": False,
-        "start": None,
-        "ellipse": None,
-        "line_points": []
-    }
-
-    def mouse_callback(event, x, y, flags, param):
-        if state["stage"] == "ellipse":
-            if event == cv2.EVENT_LBUTTONDOWN:
-                state["drawing"] = True
-                state["start"] = (x, y)
-
-            elif event == cv2.EVENT_MOUSEMOVE and state["drawing"]:
-                state["ellipse"] = (state["start"], (x, y))
-
-            elif event == cv2.EVENT_LBUTTONUP:
-                state["drawing"] = False
-                state["ellipse"] = (state["start"], (x, y))
-
-        elif state["stage"] == "line":
-            if event == cv2.EVENT_LBUTTONDOWN:
-                if len(state["line_points"]) < 2:
-                    state["line_points"].append((x, y))
-
-    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
-    cv2.setMouseCallback(window, mouse_callback)
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback(window, mouse)
 
     while True:
-        display = frame.copy()
+        shown = frame.copy()
+        cv2.putText(
+            shown, "Click two calibration endpoints; ENTER=confirm, R=reset, ESC=cancel",
+            (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2
+        )
+        for point in points:
+            cv2.circle(shown, point, 6, (0, 0, 255), -1)
+        if len(points) == 2:
+            cv2.line(shown, points[0], points[1], (0, 0, 255), 2)
+        cv2.imshow(window, shown)
 
-        if state["stage"] == "ellipse":
-            cv2.putText(
-                display,
-                "Draw ellipse around balloon colour region. ENTER to confirm.",
-                (10, 25), cv2.FONT_HERSHEY_SIMPLEX,
-                0.6, (0, 255, 0), 2
-            )
+        key = cv2.waitKey(20) & 0xFF
+        if key == 27:
+            cv2.destroyWindow(window)
+            raise RuntimeError("Calibration cancelled by user.")
+        if key in (ord("r"), ord("R")):
+            points.clear()
+        if key in (10, 13) and len(points) == 2:
+            break
 
-            if state["ellipse"] is not None:
-                p1, p2 = state["ellipse"]
-                x1, x2 = sorted([p1[0], p2[0]])
-                y1, y2 = sorted([p1[1], p2[1]])
+    cv2.destroyWindow(window)
+    pixel_length = float(np.linalg.norm(np.subtract(points[0], points[1])))
+    if pixel_length <= 0:
+        raise ValueError("Calibration line has zero length.")
+    return pixel_length
 
-                center = ((x1 + x2) // 2, (y1 + y2) // 2)
-                axes = (max(1, (x2 - x1) // 2),
-                        max(1, (y2 - y1) // 2))
 
-                cv2.ellipse(
-                    display, center, axes, 0, 0, 360,
-                    (0, 255, 0), 2
-                )
+def measure_frame(frame, measurement_number, total_measurements, frame_index):
+    """
+    Collect four clicks in a fixed order.
+    Returns (centre_x, centre_y, major_px, minor_px, angle_radians).
+    """
+    points = []
+    window = "Balloon measurement"
 
-        elif state["stage"] == "line":
-            cv2.putText(
-                display,
-                "Draw calibration line (known length). ENTER to confirm.",
-                (10, 25), cv2.FONT_HERSHEY_SIMPLEX,
-                0.6, (0, 255, 0), 2
-            )
+    instructions = [
+        "1/4: Click one END of the LONGITUDINAL diameter",
+        "2/4: Click the OTHER end of the LONGITUDINAL diameter",
+        "3/4: Click one END of the SHORT diameter",
+        "4/4: Click the OTHER end of the SHORT diameter",
+    ]
 
-            points = state["line_points"]
+    def mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN and len(points) < 4:
+            points.append((x, y))
 
-            for point in points:
-                cv2.circle(display, point, 5, (0, 0, 255), -1)
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+    cv2.setMouseCallback(window, mouse)
 
-            if len(points) == 2:
-                cv2.line(
-                    display, points[0], points[1],
-                    (0, 0, 255), 2
-                )
+    while True:
+        shown = frame.copy()
+        remaining = total_measurements - measurement_number
+        step = min(len(points), 3)
+        status = (
+            f"Measurement {measurement_number}/{total_measurements} | "
+            f"{remaining} frame(s) including this one still to complete"
+        )
+        cv2.putText(shown, status, (10, 25), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.58, (0, 255, 255), 2)
+        cv2.putText(shown, instructions[step], (10, 52),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 0), 2)
+        cv2.putText(shown, "ENTER=accept after 4 clicks | R=reset | ESC=cancel",
+                    (10, 79), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
-        cv2.imshow(window, display)
+        for i, point in enumerate(points):
+            cv2.circle(shown, point, 6, (0, 0, 255), -1)
+            cv2.putText(shown, str(i + 1), (point[0] + 8, point[1] - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+
+        if len(points) >= 2:
+            cv2.line(shown, points[0], points[1], (0, 255, 0), 2)
+        if len(points) == 4:
+            cv2.line(shown, points[2], points[3], (255, 180, 0), 2)
+
+        cv2.imshow(window, shown)
         key = cv2.waitKey(20) & 0xFF
 
-        if key == 27:  # ESC
+        if key == 27:
             cv2.destroyWindow(window)
-            raise RuntimeError("Reference selection cancelled.")
-
-        elif key == ord("r"):
-            if state["stage"] == "ellipse":
-                state["ellipse"] = None
-            else:
-                state["line_points"] = []
-
-        elif key in (10, 13):  # ENTER
-            if state["stage"] == "ellipse":
-                if state["ellipse"] is not None:
-                    state["stage"] = "line"
-
-            elif state["stage"] == "line":
-                if len(state["line_points"]) == 2:
-                    break
+            raise RuntimeError("Balloon measurement cancelled by user.")
+        if key in (ord("r"), ord("R")):
+            points.clear()
+        if key in (10, 13) and len(points) == 4:
+            break
 
     cv2.destroyWindow(window)
 
-    # Build ellipse mask
-    p1, p2 = state["ellipse"]
-    x1, x2 = sorted([p1[0], p2[0]])
-    y1, y2 = sorted([p1[1], p2[1]])
+    p1, p2, p3, p4 = [np.asarray(p, dtype=float) for p in points]
+    major_vector = p2 - p1
+    minor_vector = p4 - p3
+    major_px = float(np.linalg.norm(major_vector))
+    minor_px = float(np.linalg.norm(minor_vector))
 
-    center = ((x1 + x2) // 2, (y1 + y2) // 2)
-    axes = (max(1, (x2 - x1) // 2),
-            max(1, (y2 - y1) // 2))
+    if major_px <= 0 or minor_px <= 0:
+        raise ValueError("A measured diameter has zero length.")
 
-    ellipse_mask = np.zeros(frame.shape[:2], dtype=np.uint8)
-    cv2.ellipse(
-        ellipse_mask, center, axes,
-        0, 0, 360, 255, -1
-    )
+    # The midpoints of the two diameter lines should coincide. Averaging
+    # them makes the centre estimate less sensitive to click imprecision.
+    centre_major = (p1 + p2) / 2.0
+    centre_minor = (p3 + p4) / 2.0
+    centre = (centre_major + centre_minor) / 2.0
 
-    # Calibration line length in pixels
-    p1, p2 = state["line_points"]
-    pixel_length = np.linalg.norm(
-        np.array(p1, dtype=float) - np.array(p2, dtype=float)
-    )
+    # Store the orientation of the longitudinal axis.
+    angle = float(np.arctan2(major_vector[1], major_vector[0]))
 
-    return ellipse_mask, pixel_length
+    # Ensure major >= minor even if the user clicked them in the wrong order.
+    if minor_px > major_px:
+        major_px, minor_px = minor_px, major_px
+        angle = float(np.arctan2(minor_vector[1], minor_vector[0]))
 
-
-def estimate_hsv_colour(frame, ellipse_mask, hue_tolerance=10):
-    """
-    Estimate the dominant HSV colour inside the selected ellipse.
-
-    Returns lower and upper HSV thresholds.
-    Handles hue values close to the 0/179 boundary.
-    """
-
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-
-    pixels = hsv[ellipse_mask > 0]
-
-    if len(pixels) == 0:
-        raise ValueError("The selected ellipse contains no pixels.")
-
-    # Ignore nearly colourless pixels when estimating hue
-    saturated = pixels[pixels[:, 1] > 30]
-
-    if len(saturated) == 0:
-        raise ValueError(
-            "No sufficiently saturated pixels in selected region."
-        )
-
-    # Find the dominant hue bin
-    hist = np.bincount(saturated[:, 0], minlength=180)
-    dominant_hue = int(np.argmax(hist))
-
-    # Select pixels close to the dominant hue
-    hue_distance = np.minimum(
-        np.abs(saturated[:, 0].astype(int) - dominant_hue),
-        180 - np.abs(saturated[:, 0].astype(int) - dominant_hue)
-    )
-
-    selected = saturated[hue_distance <= hue_tolerance]
-
-    if len(selected) == 0:
-        selected = saturated
-
-    # Robust saturation and value ranges
-    s_low, s_high = np.percentile(selected[:, 1], [5, 95])
-    v_low, v_high = np.percentile(selected[:, 2], [5, 95])
-
-    s_low = max(0, int(s_low) - 30)
-    s_high = min(255, int(s_high) + 30)
-
-    v_low = max(0, int(v_low) - 40)
-    v_high = min(255, int(v_high) + 40)
-
-    return dominant_hue, hue_tolerance, s_low, s_high, v_low, v_high
+    return centre[0], centre[1], major_px, minor_px, angle
 
 
-def segment_colour(hsv, colour_model):
-    """Create a binary mask using the estimated HSV colour."""
+def make_ellipse_contour(cx, cy, major_px, minor_px, angle, samples=120):
+    """Create an OpenCV contour for the measured/interpolated ellipse."""
+    theta = np.linspace(0, 2 * np.pi, samples, endpoint=False)
+    local_x = (major_px / 2.0) * np.cos(theta)
+    local_y = (minor_px / 2.0) * np.sin(theta)
 
-    hue, tolerance, s_low, s_high, v_low, v_high = colour_model
+    cos_a, sin_a = np.cos(angle), np.sin(angle)
+    x = cx + local_x * cos_a - local_y * sin_a
+    y = cy + local_x * sin_a + local_y * cos_a
 
-    lower_hue = hue - tolerance
-    upper_hue = hue + tolerance
+    points = np.column_stack((x, y))
+    return np.round(points).astype(np.int32).reshape(-1, 1, 2)
 
-    if lower_hue < 0:
-        mask1 = cv2.inRange(
-            hsv,
-            np.array([0, s_low, v_low]),
-            np.array([upper_hue, s_high, v_high])
-        )
-        mask2 = cv2.inRange(
-            hsv,
-            np.array([180 + lower_hue, s_low, v_low]),
-            np.array([179, s_high, v_high])
-        )
-        mask = cv2.bitwise_or(mask1, mask2)
 
-    elif upper_hue > 179:
-        mask1 = cv2.inRange(
-            hsv,
-            np.array([lower_hue, s_low, v_low]),
-            np.array([179, s_high, v_high])
-        )
-        mask2 = cv2.inRange(
-            hsv,
-            np.array([0, s_low, v_low]),
-            np.array([upper_hue - 180, s_high, v_high])
-        )
-        mask = cv2.bitwise_or(mask1, mask2)
+def plot_outline_summary(video_path, selected_indices, contours, timestamps,
+                         max_examples=8):
+    """Display representative video frames with their interpolated outlines."""
+    import matplotlib.pyplot as plt
 
-    else:
-        mask = cv2.inRange(
-            hsv,
-            np.array([lower_hue, s_low, v_low]),
-            np.array([upper_hue, s_high, v_high])
-        )
+    if len(selected_indices) == 0:
+        return
 
-    # Remove small noise and fill small gaps
-    kernel = np.ones((5, 5), np.uint8)
-    mask = cv2.morphologyEx(
-        mask, cv2.MORPH_OPEN, kernel
-    )
-    mask = cv2.morphologyEx(
-        mask, cv2.MORPH_CLOSE, kernel
-    )
+    if len(selected_indices) > max_examples:
+        positions = np.linspace(0, len(selected_indices) - 1, max_examples)
+        selected_indices = [selected_indices[int(round(p))] for p in positions]
 
-    return mask
+    cap = cv2.VideoCapture(video_path)
+    n = len(selected_indices)
+    fig, axes = plt.subplots(1, n, figsize=(4 * n, 4), squeeze=False)
+
+    for ax, idx in zip(axes[0], selected_indices):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+        ok, frame = cap.read()
+        if not ok:
+            ax.axis("off")
+            continue
+
+        ax.imshow(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        contour = contours.get(idx) if isinstance(contours, dict) else contours[idx]
+        if contour is not None:
+            xy = contour[:, 0, :]
+            xy = np.vstack((xy, xy[0]))
+            ax.plot(xy[:, 0], xy[:, 1], linewidth=1.5)
+
+        ax.set_title(f"Frame {idx} | {timestamps[idx]:.2f} s")
+        ax.set_aspect("equal")
+        ax.axis("off")
+
+    cap.release()
+    fig.tight_layout()
+    plt.show()
 
 
 def analyse_balloon_video(
     video_path=None,
-    reference_frame=0,
+    calibration_frame=0,
     calibration_length_cm=10.0,
-    min_contour_area=100,
-    hue_tolerance=10
+    measurement_interval_seconds=1.0,
+    show_segmentation=6,
 ):
     """
-    Analyse coloured balloons in a video.
+    Semi-manually measure a balloon in a video.
 
     Parameters
     ----------
-    video_path : str
-        Path to video. If None, a Tkinter file dialog opens.
-
-    reference_frame : int
-        Zero-based frame index used for colour selection
-        and calibration.
-
+    video_path : str or None
+        Video path. If None, a file picker is opened.
+    calibration_frame : int
+        Frame used to select the calibration line.
     calibration_length_cm : float
-        Known physical length represented by the drawn line.
-
-    min_contour_area : float
-        Minimum contour area in pixels to accept a detection.
-
-    hue_tolerance : int
-        Allowed hue deviation from the dominant colour.
+        Real-world length represented by the clicked calibration line.
+    measurement_interval_seconds : float
+        Time between manually measured frames.
+    show_segmentation : int
+        Number of representative frames to show in the outline summary.
+        Set to 0 to suppress the summary.
 
     Returns
     -------
-    results : numpy.ndarray
-        Shape (number_of_frames, 3):
-        [diameter_1_cm, diameter_2_cm, ellipse_area_cm2]
+    results : ndarray, shape (number_of_frames, 4)
+        Columns: major_diameter_cm, minor_diameter_cm,
+        projected_ellipse_area_cm2, prolate_ellipsoid_volume_cm3.
+    timestamps : ndarray
+        Timestamp in seconds for every video frame.
 
-        Frames without a valid detection contain NaN values.
+    Volume assumption
+    -----------------
+    The balloon is approximated as a prolate ellipsoid whose longitudinal
+    diameter is the major diameter and whose two transverse diameters are
+    both approximated by the measured minor diameter:
+        V = pi/6 * major_diameter * minor_diameter**2
+    This assumes the balloon is approximately axisymmetric.
     """
-
-    # Tkinter setup
     root = tk.Tk()
     root.withdraw()
-
-    if video_path is None:
-        video_path = filedialog.askopenfilename(
-            title="Select balloon video",
-            filetypes=[
-                ("Video files", "*.mp4 *.avi *.mov *.mkv"),
-                ("All files", "*.*")
-            ]
-        )
-
-    if not video_path:
-        root.destroy()
-        raise ValueError("No video selected.")
-
-    if calibration_length_cm <= 0:
-        root.destroy()
-        raise ValueError("Calibration length must be positive.")
-
-    cap = cv2.VideoCapture(video_path)
-
-    if not cap.isOpened():
-        root.destroy()
-        raise ValueError("Could not open video.")
-
-    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
-    if reference_frame < 0 or reference_frame >= frame_count:
-        cap.release()
-        root.destroy()
-        raise ValueError("Reference frame index is outside the video.")
-
-    # Read reference frame
-    cap.set(cv2.CAP_PROP_POS_FRAMES, reference_frame)
-    ret, ref_frame = cap.read()
-
-    if not ret:
-        cap.release()
-        root.destroy()
-        raise ValueError("Could not read reference frame.")
+    cap = None
 
     try:
-        # User draws colour ellipse and calibration line
-        ellipse_mask, pixel_length = select_reference_regions(ref_frame)
+        if video_path is None:
+            video_path = filedialog.askopenfilename(
+                title="Select balloon video",
+                filetypes=[
+                    ("Video files", "*.mp4 *.avi *.mov *.mkv"),
+                    ("All files", "*.*"),
+                ],
+            )
+        if not video_path:
+            raise ValueError("No video selected.")
+        if calibration_length_cm <= 0:
+            raise ValueError("Calibration length must be positive.")
+        if measurement_interval_seconds <= 0:
+            raise ValueError("measurement_interval_seconds must be positive.")
+        if not isinstance(show_segmentation, (int, np.integer)) or show_segmentation < 0:
+            raise ValueError("show_segmentation must be a non-negative integer.")
 
-        if pixel_length <= 0:
-            raise ValueError("Calibration line has zero length.")
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            raise ValueError(f"Could not open video: {video_path}")
 
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(cap.get(cv2.CAP_PROP_FPS))
+        if frame_count <= 0 or not np.isfinite(fps) or fps <= 0:
+            raise ValueError("Could not determine video frame count or frame rate.")
+        if not 0 <= calibration_frame < frame_count:
+            raise ValueError("calibration_frame is outside the video.")
+
+        # Read the calibration frame.
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(calibration_frame))
+        ok, calibration_image = cap.read()
+        if not ok:
+            raise ValueError("Could not read calibration frame.")
+
+        pixel_length = select_calibration_line(calibration_image)
         pixels_per_cm = pixel_length / calibration_length_cm
+        print(f"Calibration: {pixels_per_cm:.3f} pixels/cm")
 
-        # Estimate dominant colour
-        colour_model = estimate_hsv_colour(
-            ref_frame,
-            ellipse_mask,
-            hue_tolerance=hue_tolerance
-        )
+        # Choose regularly spaced frames, and include the final frame.
+        interval_frames = max(1, int(round(measurement_interval_seconds * fps)))
+        measurement_indices = list(range(0, frame_count, interval_frames))
+        if measurement_indices[-1] != frame_count - 1:
+            measurement_indices.append(frame_count - 1)
 
-        print("Dominant HSV colour model:", colour_model)
-        print(f"Calibration: {pixels_per_cm:.2f} pixels/cm")
+        measured = []
+        total = len(measurement_indices)
 
-        # Process every frame
-    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    
-    results = []
-    timestamps = []
-    
-    while True:
-        ret, frame = cap.read()
-    
-        if not ret:
-            break
-    
-        # Timestamp of the current frame in milliseconds
-        timestamp_sec = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-    
-        timestamps.append(timestamp_sec)
-    
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    
-        # Segment balloon colour
-        mask = segment_colour(hsv, colour_model)
-    
-        contours, _ = cv2.findContours(
-            mask,
-            cv2.RETR_EXTERNAL,
-            cv2.CHAIN_APPROX_SIMPLE
-        )
-    
-        valid_contours = [
-            c for c in contours
-            if cv2.contourArea(c) >= min_contour_area
-        ]
-    
-        if not valid_contours:
-            results.append([np.nan, np.nan, np.nan])
-            continue
-    
-        contour = max(valid_contours, key=cv2.contourArea)
-    
-        if len(contour) < 5:
-            results.append([np.nan, np.nan, np.nan])
-            continue
-    
-        fitted_ellipse = cv2.fitEllipse(contour)
-    
-        (_, _), (diameter1_px, diameter2_px), _ = fitted_ellipse
-    
-        diameter1_cm = diameter1_px / pixels_per_cm
-        diameter2_cm = diameter2_px / pixels_per_cm
-    
-        area_cm2 = np.pi * diameter1_cm * diameter2_cm / 4
-    
-        results.append([
-            diameter1_cm,
-            diameter2_cm,
-            area_cm2
-        ])
-    
-    results = np.asarray(results, dtype=float)
-    timestamps = np.asarray(timestamps, dtype=float)
-    
-    return results, timestamps
+        for number, frame_index in enumerate(measurement_indices, start=1):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
+            ok, frame = cap.read()
+            if not ok:
+                raise RuntimeError(f"Could not read frame {frame_index}.")
 
-    except Exception as e:
-        messagebox.showerror("Video analysis error", str(e))
-        raise
+            measurement = measure_frame(
+                frame,
+                measurement_number=number,
+                total_measurements=total,
+                frame_index=frame_index,
+            )
+            measured.append(measurement)
 
-    finally:
         cap.release()
+        cap = None
         cv2.destroyAllWindows()
-        root.destroy()
+
+        measured = np.asarray(measured, dtype=float)
+        measured_centres = measured[:, 0:2]
+        measured_major = measured[:, 2]
+        measured_minor = measured[:, 3]
+        measured_angles = np.unwrap(measured[:, 4])
+
+        all_frames = np.arange(frame_count, dtype=float)
+
+        # Linear interpolation of centre, diameters and unwrapped orientation.
+        centre_x = np.interp(all_frames, measurement_indices, measured_centres[:, 0])
+        centre_y = np.interp(all_frames, measurement_indices, measured_centres[:, 1])
+        major_px = np.interp(all_frames, measurement_indices, measured_major)
+        minor_px = np.interp(all_frames, measurement_indices, measured_minor)
+        angles = np.interp(all_frames, measurement_indices, measured_angles)
+
+        major_cm = major_px / pixels_per_cm
+        minor_cm = minor_px / pixels_per_cm
+        ellipse_area_cm2 = np.pi * major_cm * minor_cm / 4.0
+
+        # Approximate the balloon as a prolate ellipsoid:
+        # V = 4/3*pi*(L/2)*(D/2)*(D/2) = pi/6*L*D^2.
+        volume_cm3 = (np.pi / 6.0) * major_cm * minor_cm**2
+
+        results = np.column_stack(
+            (major_cm, minor_cm, ellipse_area_cm2, volume_cm3)
+        )
+
+        # Create outlines only for the optional visual summary.
+        # They are not included in the function's return values.
+        summary_indices = np.linspace(
+            0, frame_count - 1,
+            min(int(show_segmentation), frame_count),
+            dtype=int,
+        ).tolist() if show_segmentation else []
+
+        summary_contours = {
+            i: make_ellipse_contour(
+                centre_x[i], centre_y[i], major_px[i], minor_px[i], angles[i]
+            )
+            for i in summary_indices
+        }
+
+        timestamps = all_frames / fps
+
+        print(
+            "\nColumns: major_diameter_cm, minor_diameter_cm, "
+            "projected_ellipse_area_cm2, prolate_ellipsoid_volume_cm3"
+        )
+        print("Result shape:", results.shape)
+
+        if show_segmentation:
+            plot_outline_summary(
+                video_path,
+                summary_indices,
+                summary_contours,
+                timestamps,
+                max_examples=int(show_segmentation),
+            )
+
+        return results, timestamps
+
+    except Exception as exc:
+        try:
+            messagebox.showerror("Balloon measurement error", str(exc), parent=root)
+        except tk.TclError:
+            pass
+        raise
+    finally:
+        if cap is not None:
+            cap.release()
+        cv2.destroyAllWindows()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
-# Example usage
 if __name__ == "__main__":
-
-    measurements = analyse_balloon_video(
-        video_path="balloon_video.mp4",
-        reference_frame=50,
+    measurements, timestamps = analyse_balloon_video(
+        video_path=None,
+        calibration_frame=50,
         calibration_length_cm=10.0,
-        min_contour_area=100,
-        hue_tolerance=10
+        measurement_interval_seconds=1.0,
+        show_segmentation=6,
     )
 
-    print("Result shape:", measurements.shape)
-    print(measurements)
+    print("First five measurements:")
+    print(measurements[:5])
+    print("Maximum estimated volume (cm^3):", np.nanmax(measurements[:, 3]))

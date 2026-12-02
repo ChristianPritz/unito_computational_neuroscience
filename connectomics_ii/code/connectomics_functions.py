@@ -7,8 +7,10 @@ from IPython.display import IFrame, display,HTML
 import tempfile, webbrowser, os
 from itertools import permutations
 import csv, joblib
+import random
+import networkx as nx
 from joblib import Parallel, delayed
-
+from tqdm.auto import tqdm
 
 
 def load_adjacency_matrix(filepath):
@@ -598,7 +600,7 @@ def directed_edge_swap(G, nswap, max_tries, seed=None):
 
     return G
 
-# Erdos renyi clone 
+# Erdos renyi clones
 def directed_erdos_renyi_weighted(
     G,
     seed=None,
@@ -671,6 +673,8 @@ def directed_erdos_renyi_weighted(
 
     return G_rand
 
+
+ 
 def directed_fixed_edge_weighted(G, seed=None):
 
     rng = np.random.default_rng(seed)
@@ -721,6 +725,217 @@ def directed_fixed_edge_weighted(G, seed=None):
         G_rand.add_edge(u, v, weight=w)
 
     return G_rand
+
+
+
+def _erode_edge_chunk(chunk, n_nodes):
+    """
+    Process a chunk of edges independently.
+    No NetworkX graph modifications happen here.
+    """
+
+    results = []
+
+    for source, target, edge_weight, split_seed, percentage, cutoff in chunk:
+
+        if edge_weight < cutoff:
+            continue
+
+        weight_to_split = round(edge_weight * percentage / 100)
+
+        if weight_to_split <= 0:
+            continue
+
+        n_new = max(1, round(weight_to_split / cutoff))
+        n_new = min(n_new, n_nodes - 2)
+
+        if n_new <= 0:
+            continue
+
+        base_weight, remainder = divmod(weight_to_split, n_new)
+
+        rng = random.Random(split_seed)
+
+        # Sample indices without constructing possible_targets.
+        sampled = rng.sample(range(n_nodes - 2), n_new)
+
+        # Map sampled indices to actual node indices,
+        # excluding source and original target.
+        low = min(source, target)
+        high = max(source, target)
+
+        new_targets = []
+
+        for idx in sampled:
+            if idx >= low:
+                idx += 1
+            if idx >= high:
+                idx += 1
+
+            new_targets.append(idx)
+
+        # Distribute integer weights evenly.
+        additions = [
+            (new_target, base_weight + (i < remainder))
+            for i, new_target in enumerate(new_targets)
+        ]
+
+        results.append(
+            (source, target, weight_to_split, additions)
+        )
+
+    return results
+
+
+def weight_errosion(
+    G,
+    percentage,
+    multiplicity_cutoff,
+    weight="weight",
+    seed=None,
+    n_jobs=-1,
+    batch_size=None
+):
+    """
+    Parallelized synaptic weight erosion using Joblib.
+
+    Parameters
+    ----------
+    G : networkx.DiGraph
+        Directed weighted network.
+    percentage : float
+        Percentage of eligible edge weights to redistribute (0-100).
+    multiplicity_cutoff : int
+        Minimum weight required for erosion and divisor for splitting.
+    weight : str
+        Edge attribute containing synaptic weights.
+    seed : int or None
+        Random seed for reproducibility.
+    n_jobs : int
+        Number of parallel processes. -1 uses all available CPUs.
+    batch_size : int or None
+        Number of edge chunks processed per Joblib batch.
+
+    Returns
+    -------
+    G_eroded : networkx.DiGraph
+        Eroded copy of the original graph.
+    """
+
+    if not 0 <= percentage <= 100:
+        raise ValueError("percentage must be between 0 and 100.")
+
+    if multiplicity_cutoff <= 0:
+        raise ValueError("multiplicity_cutoff must be positive.")
+
+    nodes = list(G.nodes())
+    n_nodes = len(nodes)
+
+    if n_nodes < 3:
+        return G.copy()
+
+    node_to_idx = {node: i for i, node in enumerate(nodes)}
+
+    # Extract eligible edges and assign independent random seeds.
+    master_rng = random.Random(seed)
+
+    edges = []
+
+    for source, target, data in G.edges(data=True):
+
+        if weight not in data:
+            continue
+
+        edge_weight = data[weight]
+
+        if edge_weight < multiplicity_cutoff:
+            continue
+
+        edges.append((
+            node_to_idx[source],
+            node_to_idx[target],
+            edge_weight,
+            master_rng.getrandbits(64),
+            percentage,
+            multiplicity_cutoff
+        ))
+
+    if not edges:
+        return G.copy()
+
+    # Divide edges into chunks.
+    if batch_size is None:
+        n_workers = os.cpu_count() or 1
+        chunk_size = max(1, len(edges) // (n_workers * 4))
+    else:
+        chunk_size = max(1, batch_size)
+
+    chunks = [
+        edges[i:i + chunk_size]
+        for i in range(0, len(edges), chunk_size)
+    ]
+
+    # Parallel processing.
+    results = Parallel(
+        n_jobs=n_jobs,
+        prefer="processes",
+        batch_size=1
+    )(
+        delayed(_erode_edge_chunk)(chunk, n_nodes)
+        for chunk in chunks
+    )
+
+    # Merge all changes into dictionaries.
+    # This prevents concurrent writes and edge collisions.
+    edge_changes = {}
+
+    for chunk_result in results:
+
+        for source, target, removed_weight, additions in chunk_result:
+
+            original_edge = (nodes[source], nodes[target])
+
+            edge_changes[original_edge] = (
+                edge_changes.get(original_edge, 0) - removed_weight
+            )
+
+            for new_target, added_weight in additions:
+
+                new_edge = (nodes[source], nodes[new_target])
+
+                edge_changes[new_edge] = (
+                    edge_changes.get(new_edge, 0) + added_weight
+                )
+
+    # Apply changes once, sequentially.
+    G_eroded = G.copy()
+
+    for (source, target), delta in edge_changes.items():
+
+        if G_eroded.has_edge(source, target):
+
+            edge_data = G_eroded[source][target]
+
+            if weight in edge_data:
+                edge_data[weight] += delta
+            else:
+                edge_data[weight] = delta
+
+            if edge_data[weight] == 0:
+                G_eroded.remove_edge(source, target)
+
+        else:
+
+            G_eroded.add_edge(
+                source,
+                target,
+                **{weight: delta}
+            )
+
+    return G_eroded
+
+
+
 
 
 def randomize_graph(
@@ -811,6 +1026,8 @@ def randomize_graph(
             G_rand[u][v]["weight"] = weight
 
     return G_rand
+
+
 
 
 def rich_club(G, method="config_preserving", k_max=None,
@@ -1016,6 +1233,62 @@ def plot_weight_distribution(G, bins=50, fit_powerlaw=True):
     plt.tight_layout()
     plt.show()
 
+
+# def plot_network(G, node_size=300, edge_width_factor=2, cmap="viridis",
+#                  figsize=(5,5), show_labels=True):
+
+#     # Extract weights
+#     weights = np.array([
+#         d.get("Weight", d.get("weight", 1))
+#         for _, _, d in G.edges(data=True)
+#     ])
+
+#     # Normalize edge colors to [0,1]
+#     if len(weights) == 0:
+#         weights_norm = np.ones(len(G.edges()))
+#     else:
+#         w_min, w_max = weights.min(), weights.max()
+#         weights_norm = (weights - w_min) / (w_max - w_min + 1e-9)
+
+#     # Layout
+#     pos = nx.spring_layout(G, seed=42)
+
+#     plt.figure(figsize=figsize)
+
+#     # Draw nodes
+#     nx.draw_networkx_nodes(
+#         G, pos,
+#         node_size=node_size,
+#         node_color="skyblue",
+#         edgecolors="black",
+#         linewidths=1.5,
+#         alpha=0.9
+#     )
+
+#     # Draw edges with weight scaling
+#     nx.draw_networkx_edges(
+#         G, pos,
+#         width=weights * edge_width_factor,
+#         edge_color=weights_norm,
+#         edge_cmap=plt.get_cmap(cmap),
+#         alpha=0.7,
+#         arrows=True,
+#         connectionstyle='arc3,rad=0.1'
+#     )
+
+#     # Draw labels only if requested
+#     if show_labels:
+#         nx.draw_networkx_labels(
+#             G, pos,
+#             labels={n: str(n) for n in G.nodes()},
+#             font_size=8,
+#             font_color="black",
+#             font_weight="bold"
+#         )
+
+#     plt.axis("off")
+#     plt.title("Network Graph (weighted)")
+#     plt.show()
 
 
 def plot_network(
@@ -1225,18 +1498,220 @@ def plot_network(
 
 
 
+def _run_single_walk(
+    adjacency,
+    nodes,
+    starting_neurons,
+    n_walks,
+    max_steps,
+    weighted,
+    erosion_percentage,
+    weight_cutoff,
+    module_annotation,
+    n_modules,
+    seed
+):
+    """Run independent random walks using a local RNG."""
+
+    rng = np.random.default_rng(seed)
+
+    results = np.zeros(
+        (n_walks, max_steps + 1),
+        dtype=float
+    )
+
+    module_results = np.zeros(
+        (n_walks, max_steps + 1),
+        dtype=float
+    )
+
+    erosion_active = erosion_percentage is not None
+
+    for walk in range(n_walks):
+
+        current = starting_neurons[
+            rng.integers(len(starting_neurons))
+        ]
+
+        visited = {current}
+
+        # Track unique modules visited
+        visited_modules = {
+            module_annotation[current]
+        }
+
+        results[walk, 0] = 1
+
+        module_results[walk, 0] = len(visited_modules)
+
+        for step in range(1, max_steps + 1):
+
+            # Original outgoing edges of current node
+            neighbours, original_weights = adjacency[current]
+
+            # Aggregate outgoing connections by target neuron
+            aggregated = {}
+
+            for target, weight in zip(
+                neighbours, original_weights
+            ):
+
+                weight = float(weight)
+
+                if weight <= 0:
+                    continue
+
+                # Apply weight erosion
+                if erosion_active:
+
+                    eroded_weight = (
+                        erosion_percentage * weight
+                    )
+
+                    remaining_weight = (
+                        weight - eroded_weight
+                    )
+
+                    # Retain the remaining parent connection
+                    if remaining_weight > 0:
+
+                        aggregated[target] = (
+                            aggregated.get(target, 0.0)
+                            + remaining_weight
+                        )
+
+                    # Generate new connections
+                    if eroded_weight > 0:
+
+                        n_new = max(
+                            1,
+                            int(round(
+                                eroded_weight / weight_cutoff
+                            ))
+                        )
+
+                        new_weight = (
+                            eroded_weight / n_new
+                        )
+
+                        # Randomly select target neurons
+                        random_indices = rng.integers(
+                            0,
+                            len(nodes),
+                            size=n_new
+                        )
+
+                        for idx in random_indices:
+
+                            new_target = nodes[idx]
+
+                            aggregated[new_target] = (
+                                aggregated.get(
+                                    new_target, 0.0
+                                )
+                                + new_weight
+                            )
+
+                else:
+
+                    # No erosion: retain original edge
+                    aggregated[target] = (
+                        aggregated.get(target, 0.0)
+                        + weight
+                    )
+
+            # Stop if no outgoing connections remain
+            if not aggregated:
+
+                results[walk, step:] = len(visited)
+
+                module_results[walk, step:] = (
+                    len(visited_modules)
+                )
+
+                break
+
+            # Aggregated target neurons
+            targets = list(aggregated.keys())
+
+            # Weighted transition probabilities
+            if weighted or erosion_active:
+
+                weights = np.array(
+                    [aggregated[t] for t in targets],
+                    dtype=float
+                )
+
+                total_weight = weights.sum()
+
+                if total_weight > 0:
+
+                    probabilities = (
+                        weights / total_weight
+                    )
+
+                    next_index = rng.choice(
+                        len(targets),
+                        p=probabilities
+                    )
+
+                else:
+
+                    next_index = rng.integers(
+                        len(targets)
+                    )
+
+            else:
+
+                # Uniform random walk
+                next_index = rng.integers(
+                    len(targets)
+                )
+
+            current = targets[next_index]
+
+            # Update unique neurons visited
+            visited.add(current)
+
+            # Update unique modules visited
+            visited_modules.add(
+                module_annotation[current]
+            )
+
+            results[walk, step] = len(visited)
+
+            module_results[walk, step] = (
+                len(visited_modules)
+            )
+
+    return results, module_results
+
+
 def random_walk_propagation(
     G_dir,
     starting_neurons,
     n_walks=1000,
     max_steps=100,
     weighted=True,
-    seed=42
+    weight_erosion=None,
+    seed=42,
+    n_jobs=1
 ):
 
-    rng = np.random.default_rng(seed)
+    # --------------------------------------------------
+    # Validation
+    # --------------------------------------------------
 
-    # Check that all starting neurons exist in the graph
+    if not G_dir.is_directed():
+        raise ValueError(
+            "G_dir must be a directed graph."
+        )
+
+    if len(starting_neurons) == 0:
+        raise ValueError(
+            "No starting neurons provided."
+        )
+
     missing = [
         n for n in starting_neurons
         if n not in G_dir
@@ -1247,78 +1722,258 @@ def random_walk_propagation(
             f"Starting neurons not found in graph: {missing}"
         )
 
-    if len(starting_neurons) == 0:
-        raise ValueError("No starting neurons provided.")
+    if n_walks < 1:
+        raise ValueError("n_walks must be >= 1.")
 
-    # Store number of unique neurons visited
-    # for every walk at every time step
-    results = np.zeros((n_walks, max_steps + 1))
+    if max_steps < 0:
+        raise ValueError("max_steps must be >= 0.")
 
-    for walk in range(n_walks):
+    # --------------------------------------------------
+    # Module annotation validation
+    # --------------------------------------------------
 
-        # Randomly select one olfactory starting neuron
-        current = rng.choice(starting_neurons)
+    module_annotation = nx.get_node_attributes(
+        G_dir, "module"
+    )
 
-        # Keep track of all neurons visited
-        visited = {current}
+    missing_modules = [
+        node for node in G_dir.nodes()
+        if node not in module_annotation
+    ]
 
-        results[walk, 0] = len(visited)
+    if missing_modules:
+        raise ValueError(
+            "Some graph nodes do not have a module "
+            f"annotation: {missing_modules[:10]}"
+        )
 
-        for step in range(1, max_steps + 1):
+    n_modules = len(set(module_annotation.values()))
 
-            # Get all downstream neurons
-            neighbours = list(
-                G_dir.successors(current)
+    if n_modules == 0:
+        raise ValueError("No modules found in graph.")
+
+    # --------------------------------------------------
+    # Weight erosion parameters
+    # --------------------------------------------------
+
+    if weight_erosion is None:
+
+        erosion_percentage = None
+        weight_cutoff = None
+
+    else:
+
+        if not isinstance(weight_erosion, dict):
+            raise TypeError(
+                "weight_erosion must be None or a dictionary."
             )
 
-            # Stop if no downstream connections exist
-            if len(neighbours) == 0:
-                results[walk, step:] = len(visited)
-                break
+        if not {
+            "percentage",
+            "weight_cutoff"
+        }.issubset(weight_erosion):
 
-            # Determine transition probabilities
-            if weighted:
-
-                weights = np.array([
-                    G_dir[current][n].get("weight", 1)
-                    for n in neighbours
-                ], dtype=float)
-
-                # Ignore non-positive weights
-                weights = np.maximum(weights, 0)
-
-                if weights.sum() == 0:
-                    probabilities = None
-                else:
-                    probabilities = weights / weights.sum()
-
-            else:
-                probabilities = None
-
-            # Choose next neuron
-            current = rng.choice(
-                neighbours,
-                p=probabilities
+            raise ValueError(
+                "weight_erosion requires 'percentage' "
+                "and 'weight_cutoff'."
             )
 
-            # Add neuron to visited set
-            visited.add(current)
+        erosion_percentage = float(
+            weight_erosion["percentage"]
+        )
 
-            # Record cumulative number of unique neurons
-            results[walk, step] = len(visited)
+        weight_cutoff = float(
+            weight_erosion["weight_cutoff"]
+        )
 
-    # Average number of unique neurons visited
-    mean_visited = results.mean(axis=0)
+        if not 0 <= erosion_percentage <= 1:
+            raise ValueError(
+                "percentage must be between 0 and 1."
+            )
 
-    # Standard deviation across walks
-    std_visited = results.std(axis=0)
+        if weight_cutoff <= 0:
+            raise ValueError(
+                "weight_cutoff must be positive."
+            )
 
-    # Convert to percentage of total network
+    # --------------------------------------------------
+    # Precompute adjacency for fast access
+    # --------------------------------------------------
+
+    nodes = list(G_dir.nodes())
+
+    adjacency_dict = {
+        node: {}
+        for node in nodes
+    }
+
+    for u, v, data in G_dir.edges(data=True):
+
+        weight = float(
+            data.get("weight", 1.0)
+        )
+
+        if weight < 0:
+            raise ValueError(
+                "Negative edge weights are not supported."
+            )
+
+        adjacency_dict[u][v] = (
+            adjacency_dict[u].get(v, 0.0)
+            + weight
+        )
+
+    adjacency = {}
+
+    for node in nodes:
+
+        targets = list(
+            adjacency_dict[node].keys()
+        )
+
+        weights = np.array(
+            [
+                adjacency_dict[node][target]
+                for target in targets
+            ],
+            dtype=float
+        )
+
+        adjacency[node] = (
+            targets,
+            weights
+        )
+
+    # --------------------------------------------------
+    # Independent random seeds for each walk
+    # --------------------------------------------------
+
+    seed_sequence = np.random.SeedSequence(seed)
+
+    child_seeds = [
+        int(s.generate_state(1)[0])
+        for s in seed_sequence.spawn(n_walks)
+    ]
+
+    # --------------------------------------------------
+    # Run walks with progress indicator
+    # --------------------------------------------------
+
+    if n_jobs == 1:
+
+        all_results = np.zeros(
+            (n_walks, max_steps + 1)
+        )
+
+        all_module_results = np.zeros(
+            (n_walks, max_steps + 1)
+        )
+
+        for i in tqdm(
+            range(n_walks),
+            desc="Random walks",
+            unit="walk"
+        ):
+
+            neuron_result, module_result = (
+                _run_single_walk(
+                    adjacency,
+                    nodes,
+                    starting_neurons,
+                    1,
+                    max_steps,
+                    weighted,
+                    erosion_percentage,
+                    weight_cutoff,
+                    module_annotation,
+                    n_modules,
+                    child_seeds[i]
+                )
+            )
+
+            all_results[i] = neuron_result[0]
+
+            all_module_results[i] = (
+                module_result[0]
+            )
+
+    else:
+
+        from joblib import Parallel, delayed
+
+        with tqdm(
+            total=n_walks,
+            desc="Random walks",
+            unit="walk"
+        ) as pbar:
+
+            def run_and_update(i):
+
+                result = _run_single_walk(
+                    adjacency,
+                    nodes,
+                    starting_neurons,
+                    1,
+                    max_steps,
+                    weighted,
+                    erosion_percentage,
+                    weight_cutoff,
+                    module_annotation,
+                    n_modules,
+                    child_seeds[i]
+                )
+
+                pbar.update(1)
+
+                return result
+
+            all_walk_results = Parallel(
+                n_jobs=n_jobs,
+                prefer="threads"
+            )(
+                delayed(run_and_update)(i)
+                for i in range(n_walks)
+            )
+
+        all_results = np.concatenate(
+            [r[0] for r in all_walk_results],
+            axis=0
+        )
+
+        all_module_results = np.concatenate(
+            [r[1] for r in all_walk_results],
+            axis=0
+        )
+
+    # --------------------------------------------------
+    # Summary statistics
+    # --------------------------------------------------
+
+    mean_visited = all_results.mean(axis=0)
+
+    std_visited = all_results.std(axis=0)
+
     percentage_visited = (
         mean_visited / G_dir.number_of_nodes()
     ) * 100
 
-    return mean_visited, std_visited, percentage_visited
+    # Average percentage of unique modules visited
+    mean_modules_visited = (
+        all_module_results.mean(axis=0)
+    )
+
+    percentage_modules_visited = (
+        mean_modules_visited / n_modules
+    ) * 100
+
+    return (
+        mean_visited,
+        std_visited,
+        percentage_visited,
+        percentage_modules_visited
+    )
+
+
 
 def calculate_network_metrics(G_dir, name):
 
@@ -1369,7 +2024,7 @@ def calculate_network_metrics(G_dir, name):
 def plot_node_neighborhood(G, start_node, max_depth, 
                            node_size=300,edge_width_factor = [0.5,5], 
                            cmap="viridis", figsize=(5,5),
-                           show_labels=False,scaling='auto'):
+                           show_labels=False,scaling='auto',settings=None):
     """
     Extracts and plots the subgraph containing all nodes within
     max_depth hops from start_node.
@@ -1391,11 +2046,11 @@ def plot_node_neighborhood(G, start_node, max_depth,
     # Use your existing plotter
     plot_network(
         subG,
-        node_size=node_size,
         edge_width_factor = edge_width_factor,
         cmap=cmap,
         figsize=figsize,show_labels=show_labels,
-        scaling=scaling
+        scaling=scaling,
+        settings=settings
     )
 
     return subG
