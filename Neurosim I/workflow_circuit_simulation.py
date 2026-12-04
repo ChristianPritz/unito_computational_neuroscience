@@ -10,128 +10,28 @@ All communication is through voltage-dependent inhibitory synapses.
 # PART 1: IMPORTS AND SETTINGS
 # =============================================================================
 import numpy as np
-import matplotlib.pyplot as plt
+import sys
+from pathlib import Path
 from brian2 import (
-    NeuronGroup, Synapses, Network, StateMonitor, SpikeMonitor,
-    start_scope, defaultclock, prefs, cm, mV, ms, second, msiemens,
-    nS, nF, nA, uM, mM, Hz,
+    cm, mV, ms, second, msiemens, nF, uM,
 )
 
-prefs.codegen.target = "numpy"  # portable; no compiler needed
-TIME_STEP = 0.05 * ms
-FIRING_THRESHOLD = -20 * mV  # measurement only; never resets the voltage
-CELL_NAMES = ("AB/PD", "LP", "PY")
-COLORS = ("#2457A6", "#D1495B", "#2A9D8F")
+sys.path.insert(0, str(Path(__file__).resolve().parent / "code"))
+from brian2_wrapper_tools import (
+    CELL_NAMES, describe_rhythm, plot_circuit_results, simulate_circuit,
+)
+
+conditions = {
+    "TIME_STEP": 0.05 * ms,
+    "INITIAL_VOLTAGE": -50 * mV,
+    "INITIAL_CALCIUM": 0.05 * uM,
+    "FIRING_THRESHOLD": -20 * mV,  # measured spike crossing; no voltage reset
+}
+SAVE_PNG = False
 
 
 # =============================================================================
-# PART 2: FUNCTIONS
-# =============================================================================
-def build_cells(configurations):
-    """One shared equation set, with an individual dictionary for each cell."""
-    cells = NeuronGroup(
-        len(configurations), equations, method="exponential_euler",
-        threshold="v > firing_threshold", refractory="v > firing_threshold",
-        namespace={"firing_threshold": FIRING_THRESHOLD},
-    )
-    for index, properties in enumerate(configurations):
-        for key, value in properties.items():
-            setattr(cells[index:index+1], key, value)
-    cells.v = -50 * mV
-    cells.Ca = 0.05 * uM
-    for gate in ("h_Na", "m_CaS", "h_CaS", "m_KCa", "m_Kd", "m_H", "h_A"):
-        setattr(cells, gate, gate + "_inf")
-    cells.s_fast = 0
-    cells.s_slow = 0
-    return cells
-
-
-def connect_cells(cells, matrix, kind):
-    """Matrix rows are sources, columns are targets; entries are in nS."""
-    matrix = np.asarray(matrix, dtype=float)
-    if matrix.shape != (len(cells), len(cells)) or np.any(matrix < 0):
-        raise ValueError("Use a non-negative, square connectivity matrix.")
-    # Sum incoming conductances before computing their postsynaptic currents.
-    connections = Synapses(cells, cells, model=f"""
-        weight : siemens (constant)
-        g_{kind}_post = weight*s_{kind}_pre : siemens (summed)
-    """)
-    sources, targets = np.nonzero(matrix)
-    if len(sources):
-        connections.connect(i=sources, j=targets)
-        connections.weight = matrix[sources, targets] * nS
-    else:
-        connections.active = False
-    return connections
-
-
-def simulate_circuit(configurations, fast_matrix, slow_matrix, duration,
-                     settling_time=5*second):
-    """Run either isolated cells (zero matrices) or the recurrent circuit."""
-    start_scope()
-    defaultclock.dt = TIME_STEP
-    cells = build_cells(configurations)
-    fast = connect_cells(cells, fast_matrix, "fast")
-    slow = connect_cells(cells, slow_matrix, "slow")
-    network = Network(cells, fast, slow)
-    network.run(settling_time)
-    voltage = StateMonitor(cells, "v", record=True)
-    spikes = SpikeMonitor(cells)
-    network.add(voltage, spikes)
-    network.run(duration)
-    return voltage, spikes
-
-
-def describe_rhythm(spikes):
-    """Check the paper's burst order in complete AB/PD cycles.
-
-    A gap longer than 100 ms separates pacemaker bursts. This simple analysis
-    is intended for the default parameter set, not every possible experiment.
-    """
-    trains = [np.asarray(spikes.spike_trains()[i]/second) for i in range(3)]
-    abpd = trains[0]
-    if len(abpd) < 2:
-        print("Too few pacemaker spikes to measure a rhythm.")
-        return
-    starts = abpd[np.r_[True, np.diff(abpd) > 0.1]][1:]
-    passed = 0
-    periods = np.diff(starts)
-    for onset, next_onset in zip(starts[:-1], starts[1:]):
-        bursts = [t[(t >= onset) & (t < next_onset)] for t in trains]
-        if any(len(t) < 2 for t in bursts):
-            continue
-        ab, lp, py = bursts
-        # AB/PD ends before LP begins; LP begins and ends before PY does.
-        passed += int(ab[-1] < lp[0] < py[0] and lp[-1] < py[-1])
-    if len(periods):
-        print(f"Triphasic order: {passed}/{len(periods)} complete cycles; "
-              f"mean period {periods.mean():.3f} s")
-    else:
-        print("Too few complete bursts to measure a cycle period.")
-
-
-def plot_results(voltage, title, filename):
-    """Aligned voltage panels make the firing order easy to compare."""
-    time = (voltage.t-voltage.t[0])/second
-    fig, axes = plt.subplots(3, 1, figsize=(11, 7), sharex=True,
-                             constrained_layout=True)
-    fig.suptitle(title, fontsize=14)
-    for i, (name, color) in enumerate(zip(CELL_NAMES, COLORS)):
-        axes[i].plot(time, voltage.v[i]/mV, color=color, lw=0.8)
-        axes[i].axhline(0, color="black", lw=0.7, label="0 mV")
-        axes[i].axhline(FIRING_THRESHOLD/mV, color="red", ls="--", lw=0.8,
-                        label="Spike detection (−20 mV)")
-        axes[i].set(ylabel=f"{name}\nVoltage (mV)", ylim=(-85, 60))
-        axes[i].grid(alpha=0.15)
-        axes[i].spines[["top", "right"]].set_visible(False)
-    axes[0].legend(loc="upper right", fontsize=8, framealpha=0.9)
-    axes[-1].set(xlabel="Recorded time (s)", xlim=(0, time[-1]))
-    fig.savefig(filename, dpi=180)
-    return fig
-
-
-# =============================================================================
-# PART 3: INDIVIDUAL CONFIGURATIONS, EQUATIONS, AND EXECUTION
+# PART 2: INDIVIDUAL CONFIGURATIONS, EQUATIONS, AND EXECUTION
 # =============================================================================
 duration = 6 * second
 
@@ -245,16 +145,19 @@ if __name__ == "__main__":
     zero_connections = np.zeros((3, 3))
     print("Step 1: simulating the three isolated neurons...", flush=True)
     isolated, isolated_spikes = simulate_circuit(
-        configurations, zero_connections, zero_connections, duration)
+        configurations, zero_connections, zero_connections, duration,
+        equations, conditions)
     print("Step 2: simulating the inhibitory circuit...", flush=True)
     connected, connected_spikes = simulate_circuit(
-        configurations, fast_template, slow_template, duration)
-    plot_results(isolated, "Intrinsic activity — no synaptic input",
-                 "circuit_intrinsic_activity.png")
-    plot_results(connected, "Pyloric circuit — AB/PD → LP → PY",
-                 "circuit_triphasic_activity.png")
+        configurations, fast_template, slow_template, duration,
+        equations, conditions)
+    plot_circuit_results(isolated, "Intrinsic activity — no synaptic input",
+                         conditions, filename="circuit_intrinsic_activity.png",
+                         save_png=SAVE_PNG, show=False)
+    plot_circuit_results(connected, "Pyloric circuit — AB/PD → LP → PY",
+                         conditions, filename="circuit_triphasic_activity.png",
+                         save_png=SAVE_PNG)
     for i, name in enumerate(CELL_NAMES):
         print(f"{name}: isolated {isolated_spikes.count[i]/(duration/second):.1f} Hz, "
               f"connected {connected_spikes.count[i]/(duration/second):.1f} Hz")
     describe_rhythm(connected_spikes)
-    plt.show()
