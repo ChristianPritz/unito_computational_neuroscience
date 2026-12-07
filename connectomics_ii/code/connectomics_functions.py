@@ -2191,6 +2191,138 @@ def small_worldness(G, n_rand=5, seed=None):
     S = (C / C_rand) / (L / L_rand)
     return S
 
+
+def plot_propagation_comparison(
+    max_steps,
+    results,
+    figsize=(16, 5),
+    save_path=None
+):
+    """
+    Plot random-walk propagation across different network conditions.
+
+    Parameters
+    ----------
+    max_steps : int
+        Maximum number of random walk steps.
+
+    results : dict
+        Dictionary containing the propagation results for each condition.
+        Each entry must contain:
+            mean, std, pct, mdl
+
+    figsize : tuple
+        Figure dimensions.
+
+    save_path : str or None
+        Optional path to save the figure.
+    """
+
+    steps = np.arange(max_steps + 1)
+
+    fig, axes = plt.subplots(
+        1, 3,
+        figsize=figsize
+    )
+
+    # Consistent colours for each condition
+    colors = plt.cm.viridis(
+        np.linspace(0, 0.9, len(results))
+    )
+
+    # --------------------------------------------------
+    # Plot 1: Number of neurons visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[0].plot(
+            steps,
+            data["mean"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+        axes[0].fill_between(
+            steps,
+            data["mean"] - data["std"],
+            data["mean"] + data["std"],
+            color=color,
+            alpha=0.15
+        )
+
+    axes[0].set_xlabel("Random walk steps")
+    axes[0].set_ylabel("Average unique neurons visited")
+    axes[0].set_title("Neuronal propagation")
+    axes[0].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # Plot 2: Percentage of neurons visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[1].plot(
+            steps,
+            data["pct"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+    axes[1].set_xlabel("Random walk steps")
+    axes[1].set_ylabel("Neurons visited (% of network)")
+    axes[1].set_title("Relative neuronal propagation")
+    axes[1].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # Plot 3: Percentage of modules visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[2].plot(
+            steps,
+            data["mdl"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+    axes[2].set_xlabel("Random walk steps")
+    axes[2].set_ylabel("Modules visited (% of network)")
+    axes[2].set_title("Module propagation")
+    axes[2].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # General formatting
+    # --------------------------------------------------
+
+    for ax in axes:
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.grid(alpha=0.2, linestyle="--")
+        ax.set_xlim(0, max_steps)
+
+    plt.tight_layout()
+
+    if save_path is not None:
+        plt.savefig(
+            save_path,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+    plt.show()
+
+    return fig, axes
+
+
+
 print("Imports are sucessfull #######################################")
 
 

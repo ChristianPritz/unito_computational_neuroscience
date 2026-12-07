@@ -10,7 +10,7 @@ import csv, joblib
 import random
 import networkx as nx
 from joblib import Parallel, delayed
-
+from tqdm.auto import tqdm
 
 
 def load_adjacency_matrix(filepath):
@@ -1496,6 +1496,8 @@ def plot_network(
     plt.show()
 
 
+
+
 def _run_single_walk(
     adjacency,
     nodes,
@@ -1505,6 +1507,8 @@ def _run_single_walk(
     weighted,
     erosion_percentage,
     weight_cutoff,
+    module_annotation,
+    n_modules,
     seed
 ):
     """Run independent random walks using a local RNG."""
@@ -1512,6 +1516,11 @@ def _run_single_walk(
     rng = np.random.default_rng(seed)
 
     results = np.zeros(
+        (n_walks, max_steps + 1),
+        dtype=float
+    )
+
+    module_results = np.zeros(
         (n_walks, max_steps + 1),
         dtype=float
     )
@@ -1525,7 +1534,15 @@ def _run_single_walk(
         ]
 
         visited = {current}
+
+        # Track unique modules visited
+        visited_modules = {
+            module_annotation[current]
+        }
+
         results[walk, 0] = 1
+
+        module_results[walk, 0] = len(visited_modules)
 
         for step in range(1, max_steps + 1):
 
@@ -1607,6 +1624,11 @@ def _run_single_walk(
             if not aggregated:
 
                 results[walk, step:] = len(visited)
+
+                module_results[walk, step:] = (
+                    len(visited_modules)
+                )
+
                 break
 
             # Aggregated target neurons
@@ -1648,11 +1670,21 @@ def _run_single_walk(
 
             current = targets[next_index]
 
+            # Update unique neurons visited
             visited.add(current)
+
+            # Update unique modules visited
+            visited_modules.add(
+                module_annotation[current]
+            )
 
             results[walk, step] = len(visited)
 
-    return results
+            module_results[walk, step] = (
+                len(visited_modules)
+            )
+
+    return results, module_results
 
 
 def random_walk_propagation(
@@ -1695,6 +1727,30 @@ def random_walk_propagation(
 
     if max_steps < 0:
         raise ValueError("max_steps must be >= 0.")
+
+    # --------------------------------------------------
+    # Module annotation validation
+    # --------------------------------------------------
+
+    module_annotation = nx.get_node_attributes(
+        G_dir, "module"
+    )
+
+    missing_modules = [
+        node for node in G_dir.nodes()
+        if node not in module_annotation
+    ]
+
+    if missing_modules:
+        raise ValueError(
+            "Some graph nodes do not have a module "
+            f"annotation: {missing_modules[:10]}"
+        )
+
+    n_modules = len(set(module_annotation.values()))
+
+    if n_modules == 0:
+        raise ValueError("No modules found in graph.")
 
     # --------------------------------------------------
     # Weight erosion parameters
@@ -1800,50 +1856,92 @@ def random_walk_propagation(
     ]
 
     # --------------------------------------------------
-    # Run walks
+    # Run walks with progress indicator
     # --------------------------------------------------
 
     if n_jobs == 1:
 
-        all_results = _run_single_walk(
-            adjacency,
-            nodes,
-            starting_neurons,
-            n_walks,
-            max_steps,
-            weighted,
-            erosion_percentage,
-            weight_cutoff,
-            child_seeds[0]
+        all_results = np.zeros(
+            (n_walks, max_steps + 1)
         )
 
-        # Above call handles multiple walks serially
-        # using a single independent RNG.
+        all_module_results = np.zeros(
+            (n_walks, max_steps + 1)
+        )
+
+        for i in tqdm(
+            range(n_walks),
+            desc="Random walks",
+            unit="walk"
+        ):
+
+            neuron_result, module_result = (
+                _run_single_walk(
+                    adjacency,
+                    nodes,
+                    starting_neurons,
+                    1,
+                    max_steps,
+                    weighted,
+                    erosion_percentage,
+                    weight_cutoff,
+                    module_annotation,
+                    n_modules,
+                    child_seeds[i]
+                )
+            )
+
+            all_results[i] = neuron_result[0]
+
+            all_module_results[i] = (
+                module_result[0]
+            )
 
     else:
 
         from joblib import Parallel, delayed
 
-        all_results = Parallel(
-            n_jobs=n_jobs,
-            prefer="processes"
-        )(
-            delayed(_run_single_walk)(
-                adjacency,
-                nodes,
-                starting_neurons,
-                1,
-                max_steps,
-                weighted,
-                erosion_percentage,
-                weight_cutoff,
-                child_seeds[i]
+        with tqdm(
+            total=n_walks,
+            desc="Random walks",
+            unit="walk"
+        ) as pbar:
+
+            def run_and_update(i):
+
+                result = _run_single_walk(
+                    adjacency,
+                    nodes,
+                    starting_neurons,
+                    1,
+                    max_steps,
+                    weighted,
+                    erosion_percentage,
+                    weight_cutoff,
+                    module_annotation,
+                    n_modules,
+                    child_seeds[i]
+                )
+
+                pbar.update(1)
+
+                return result
+
+            all_walk_results = Parallel(
+                n_jobs=n_jobs,
+                prefer="threads"
+            )(
+                delayed(run_and_update)(i)
+                for i in range(n_walks)
             )
-            for i in range(n_walks)
-        )
 
         all_results = np.concatenate(
-            all_results,
+            [r[0] for r in all_walk_results],
+            axis=0
+        )
+
+        all_module_results = np.concatenate(
+            [r[1] for r in all_walk_results],
             axis=0
         )
 
@@ -1859,11 +1957,22 @@ def random_walk_propagation(
         mean_visited / G_dir.number_of_nodes()
     ) * 100
 
+    # Average percentage of unique modules visited
+    mean_modules_visited = (
+        all_module_results.mean(axis=0)
+    )
+
+    percentage_modules_visited = (
+        mean_modules_visited / n_modules
+    ) * 100
+
     return (
         mean_visited,
         std_visited,
-        percentage_visited
+        percentage_visited,
+        percentage_modules_visited
     )
+
 
 
 def calculate_network_metrics(G_dir, name):
@@ -2081,6 +2190,138 @@ def small_worldness(G, n_rand=5, seed=None):
     # Small-worldness
     S = (C / C_rand) / (L / L_rand)
     return S
+
+
+def plot_propagation_comparison(
+    max_steps,
+    results,
+    figsize=(16, 5),
+    save_path=None
+):
+    """
+    Plot random-walk propagation across different network conditions.
+
+    Parameters
+    ----------
+    max_steps : int
+        Maximum number of random walk steps.
+
+    results : dict
+        Dictionary containing the propagation results for each condition.
+        Each entry must contain:
+            mean, std, pct, mdl
+
+    figsize : tuple
+        Figure dimensions.
+
+    save_path : str or None
+        Optional path to save the figure.
+    """
+
+    steps = np.arange(max_steps + 1)
+
+    fig, axes = plt.subplots(
+        1, 3,
+        figsize=figsize
+    )
+
+    # Consistent colours for each condition
+    colors = plt.cm.viridis(
+        np.linspace(0, 0.9, len(results))
+    )
+
+    # --------------------------------------------------
+    # Plot 1: Number of neurons visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[0].plot(
+            steps,
+            data["mean"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+        axes[0].fill_between(
+            steps,
+            data["mean"] - data["std"],
+            data["mean"] + data["std"],
+            color=color,
+            alpha=0.15
+        )
+
+    axes[0].set_xlabel("Random walk steps")
+    axes[0].set_ylabel("Average unique neurons visited")
+    axes[0].set_title("Neuronal propagation")
+    axes[0].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # Plot 2: Percentage of neurons visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[1].plot(
+            steps,
+            data["pct"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+    axes[1].set_xlabel("Random walk steps")
+    axes[1].set_ylabel("Neurons visited (% of network)")
+    axes[1].set_title("Relative neuronal propagation")
+    axes[1].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # Plot 3: Percentage of modules visited
+    # --------------------------------------------------
+
+    for (label, data), color in zip(results.items(), colors):
+
+        axes[2].plot(
+            steps,
+            data["mdl"],
+            label=label,
+            color=color,
+            linewidth=2
+        )
+
+    axes[2].set_xlabel("Random walk steps")
+    axes[2].set_ylabel("Modules visited (% of network)")
+    axes[2].set_title("Module propagation")
+    axes[2].legend(frameon=False)
+
+
+    # --------------------------------------------------
+    # General formatting
+    # --------------------------------------------------
+
+    for ax in axes:
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.grid(alpha=0.2, linestyle="--")
+        ax.set_xlim(0, max_steps)
+
+    plt.tight_layout()
+
+    if save_path is not None:
+        plt.savefig(
+            save_path,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+    plt.show()
+
+    return fig, axes
+
+
 
 print("Imports are sucessfull #######################################")
 
