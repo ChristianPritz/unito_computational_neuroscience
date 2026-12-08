@@ -12,8 +12,7 @@ This repository contains the code examples for the Computational Neuroscience co
 Click on the Colab link below to start the course: 
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](
-https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_i/connectomics_i.ipynb
-) 
+https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_i/connectomics_i.ipynb) 
 
 This lesson uses the connectome data from Varshney et al., (2011) PLOS Comp. Biol.
 
@@ -27,8 +26,7 @@ This lesson uses the connectome data from Varshney et al., (2011) PLOS Comp. Bio
 Click on the Colab link below to start the course: 
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](
-https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_ii/connectomics_ii.ipynb
-)
+https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_ii/full_template.ipynb)
 
 This lesson uses the connectome data from Lin, Yang, et al., (2024), Nature: Network statistics of the whole-brain connectome of Drosophila. 
 
@@ -39,6 +37,11 @@ This lesson uses the connectome data from Lin, Yang, et al., (2024), Nature: Net
 * numeric solutions to ODEs
 * low level implementations of the Hodgkin-Huxley-Model 
 * high level implementation of the cable equation using brian2 
+
+Click on the Colab link below to start the course: 
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](
+https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/neurosim_i/ODE.ipynb)
 
 
 ## Lesson IV: Neurosim II 
