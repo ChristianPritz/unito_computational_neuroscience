@@ -1,0 +1,6 @@
+brian2>=2.8
+numpy
+scipy
+joblib
+matplotlib
+pandas>=2.3,<3
