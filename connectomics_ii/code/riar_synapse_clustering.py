@@ -9,30 +9,28 @@ be overlaid without an explicit registration transform.
 import argparse
 from pathlib import Path
 import matplotlib.pyplot as plt
+import matio
 import numpy as np
 import pandas as pd
-from scipy.io import loadmat
 from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 
 
 HERE = Path(__file__).resolve().parent
-MAT_PATH = HERE / "data" / "Supplementary_File1all_neurons.mat"
+MAT_PATH = HERE.parent / "data" / "Supplementary_File1all_neurons.mat"
 
 
 def load_mat_file(path):
-    """Load a MATLAB MAT file using SciPy."""
-    data = loadmat(
-        path,
-        simplify_cells=True,
-        struct_as_record=False,
-    )
-    return data
+    """Load MATLAB tables as DataFrames as well as ordinary MAT arrays."""
+    return matio.load_from_mat(path, variable_names=["all_neurons"])
 
 
 def get_field(obj, field):
     """Retrieve a field from a MATLAB struct or Python dictionary."""
     if isinstance(obj, dict):
+        return obj[field]
+
+    if isinstance(obj, np.void) and field in (obj.dtype.names or ()):
         return obj[field]
 
     if hasattr(obj, field):
@@ -120,12 +118,10 @@ def cluster_riar_synapses(n_clusters, mat_path=MAT_PATH, output_dir=None):
     ):
         raise TypeError("n_clusters must be an integer")
 
-    # Load the MAT file using scipy.io
+    # Load the MAT file, including its MATLAB table objects.
     mat_data = load_mat_file(Path(mat_path))
 
-    neurons = np.asarray(
-        mat_data["all_neurons"], dtype=object
-    ).ravel()
+    neurons = np.asarray(mat_data["all_neurons"]).ravel()
 
     names = [
         str(np.asarray(get_field(neuron, "NameStr")).item())

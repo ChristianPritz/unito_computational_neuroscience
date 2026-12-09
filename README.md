@@ -26,7 +26,7 @@ This lesson uses the connectome data from Varshney et al., (2011) PLOS Comp. Bio
 Click on the Colab link below to start the course: 
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](
-https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_ii/full_template.ipynb)
+https://colab.research.google.com/github/ChristianPritz/unito_computational_neuroscience/blob/main/connectomics_ii/connectomics_ii.ipynb)
 
 This lesson uses the connectome data from Lin, Yang, et al., (2024), Nature: Network statistics of the whole-brain connectome of Drosophila. 
 
