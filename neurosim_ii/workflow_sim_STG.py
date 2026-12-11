@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
+import plot_neuron_network
+
 
 HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 sys.path.insert(0, str(HERE / "code"))
@@ -31,14 +33,14 @@ SLOW_START_NS = np.array([[0, 1, 10],
 
 # Paper's sampled levels. Connections targeting PY also had a 1 nS level.
 # These are the simulation ranges input to AB/PD neurons and LP neurons are kept separately from inputs to PY neurons so the special range of PY neurons from the Paper can be simulated. 
-SYNAPSE_VALUES_NS = np.arange(0,100.2,0.2)#(0, 3, 10, 30, 100)
-PY_TARGET_VALUES_NS = np.arange(0,100.2,0.2)#(0, 1, 3, 10, 30, 100)
+SYNAPSE_VALUES_NS = np.arange(0,150.2,0.2)#(0, 3, 10, 30, 100)
+PY_TARGET_VALUES_NS = np.arange(0,150.2,0.2)#(0, 1, 3, 10, 30, 100)
 VARY_EXISTING_ONLY = True  # False explores new off-diagonal FAST/SLOW edges.
 
 # 2. Simulation and sweep settings. Random design samples all seven strengths
 # independently. "one_at_a_time" checks each edge across the paper values.
 DESIGN = "random"
-N_SIMS = 20000                 # Includes the baseline as trial 0 for random design.
+N_SIMS = 40000                 # Includes the baseline as trial 0 for random design.
 N_JOBS = 24                  # Separate processes; set to 1 for debugging.
 SEED = None
 DURATION_S = 7.0
@@ -114,21 +116,55 @@ figures = plot_sweep(rows, OUTPUT_DIR, settings=PLOT_SETTINGS,
                      py_values_nS=PY_TARGET_VALUES_NS)
 
 # 7. Show one PAPER COMPLIANT circuit, or a PYLORIC-LIKE example.
+
+compliance_type = "compliant" #"pyloric_like" or "compliant"
+
 candidates = rows.iloc[1:]
-matches = candidates.loc[candidates["compliant"]]
-matches = candidates.loc[candidates["pyloric_like"]]
+matches = candidates.loc[candidates[compliance_type]]
 
 if matches.empty:
-    matches = candidates.loc[candidates["pyloric_like"]]
-idx = 1
-example = None if matches.empty else matches.iloc[idx]
-if example is not None:
-    fast, slow = matrices_from_row(example)
-    simulation = simulate_circuit(fast, slow, duration_s=DURATION_S, dt_ms=DT_MS)
-    label = "PAPER COMPLIANT" if example["compliant"] else "PYLORIC-LIKE"
-    plot_traces(simulation, f"{label} circuit #{example['trial']}",
-                OUTPUT_DIR / "example_compliant_rhythm.png")
-    plot_synapses(fast, slow, OUTPUT_DIR / "example_compliant_synapses.png",
-                  color_range=PLOT_SETTINGS["synapse_color_range"])
+    matches = candidates.loc[candidates[compliance_type]]
+idcs = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]
 
-plt.show()
+for idx in idcs:
+    example = None if matches.empty else matches.iloc[idx]
+    if example is not None:
+        fast, slow = matrices_from_row(example)
+        simulation = simulate_circuit(fast, slow, duration_s=DURATION_S, dt_ms=DT_MS)
+        label = "PAPER COMPLIANT" if example["compliant"] else "PYLORIC-LIKE"
+        plot_traces(simulation, f"{label} circuit #{example['trial']}",
+                    OUTPUT_DIR / "example_compliant_rhythm.png")
+        plot_synapses(fast, slow, OUTPUT_DIR / "example_compliant_synapses.png",
+                      color_range=PLOT_SETTINGS["synapse_color_range"])
+        plt.show()
+        
+        # RGB colours: fast = blue, slow = orange
+        colors = np.array([
+            [255, 128, 178],
+            [135, 205, 222]
+        ])
+        colors = colors/255
+        
+        # Node positions
+        positions = np.array([
+            [1, 0.5],
+            [0, 1],
+            [0, 0]
+        ])
+        
+        with_range_mapping = {"matrix_values":[0,150],"arrow_width":[1,15]}
+        
+        # Plot
+        fig, ax = plot_neuron_network(
+            neuron_names=['AB','LP','PY'],
+            A_fast=fast,
+            A_slow=slow,
+            colors=colors,
+            width_range=with_range_mapping,
+            positions=positions,
+            title="",
+        )
+        
+        plt.show()
+
+
