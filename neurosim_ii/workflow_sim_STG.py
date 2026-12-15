@@ -33,19 +33,19 @@ SLOW_START_NS = np.array([[0, 1, 10],
 
 # Paper's sampled levels. Connections targeting PY also had a 1 nS level.
 # These are the simulation ranges input to AB/PD neurons and LP neurons are kept separately from inputs to PY neurons so the special range of PY neurons from the Paper can be simulated. 
-SYNAPSE_VALUES_NS = np.arange(0,150.2,0.2)#(0, 3, 10, 30, 100)
-PY_TARGET_VALUES_NS = np.arange(0,150.2,0.2)#(0, 1, 3, 10, 30, 100)
+SYNAPSE_VALUES_NS = np.arange(0,120.3,0.3)#(0, 3, 10, 30, 100)
+PY_TARGET_VALUES_NS = np.arange(0,120.3,0.3)#(0, 1, 3, 10, 30, 100)
 VARY_EXISTING_ONLY = True  # False explores new off-diagonal FAST/SLOW edges.
 
 # 2. Simulation and sweep settings. Random design samples all seven strengths
 # independently. "one_at_a_time" checks each edge across the paper values.
 DESIGN = "random"
-N_SIMS = 40000                 # Includes the baseline as trial 0 for random design.
+N_SIMS = 5000               # Includes the baseline as trial 0 for random design.
 N_JOBS = 24                  # Separate processes; set to 1 for debugging.
 SEED = None
-DURATION_S = 7.0
+DURATION_S = 7
 DT_MS = 0.1
-TRANSIENT_S = 3.0  # Paper allows 3 s for the network to settle.
+TRANSIENT_S = 3  # Paper allows 3 s for the network to settle.
 OUTPUT_DIR = HERE / "results"
 OUTPUT_DIR.mkdir(exist_ok=True)
 
