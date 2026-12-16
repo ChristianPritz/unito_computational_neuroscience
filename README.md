@@ -54,12 +54,14 @@ This lesson uses the connectome data from Prinz, Bucher, & Marder, 2004: Similar
 
 ## Lesson V: Neural manifolds 
 
-* Exploring the neural manifolds of C.elegans in Matlab 
+* Exploring latent neural representations from C.elegans' whole brain recordings in MATLAB 
+* Using data from Zimmer lab: Kato et al., 2015: Global Brain Dynamics Embed the Motor Command Sequence of Caenorhabditis elegans, Cell.
 
+[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=christianpritz/unito_computational_neuroscience&file=manifolds/dimensionalityReduction.m)
 
 ## Lesson VI: Critical brain hypothesis 
 
-* Testing data of spinking neurons for criticality 
+* Testing data of spiking neurons for criticality 
 
 ## Lesson VII: NeuroAI I  
 
