@@ -63,7 +63,7 @@ This lesson uses the connectome data from Prinz, Bucher, & Marder, 2004: Similar
 
 * Critical brain hypothesis, data from Woodrow Shew and Keith Hengen
 
-[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=christianpritz/unito_computational_neuroscience&file=criticality/criticality.mlx)
+[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=christianpritz/unito_computational_neuroscience&file=critical_brain/criticality.mlx)
 
 
 
