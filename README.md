@@ -61,7 +61,11 @@ This lesson uses the connectome data from Prinz, Bucher, & Marder, 2004: Similar
 
 ## Lesson VI: Critical brain hypothesis 
 
-* Testing data of spiking neurons for criticality 
+* Critical brain hypothesis, data from Woodrow Shew and Keith Hengen
+
+[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=christianpritz/unito_computational_neuroscience&file=criticality/criticality.mlx)
+
+
 
 ## Lesson VII: NeuroAI I  
 
